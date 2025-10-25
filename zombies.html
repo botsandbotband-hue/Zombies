@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>FPS Zombie Shooter - Single File</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html,body { height:100%; margin:0; overflow:hidden; background:#111; }
+    canvas { display:block; width:100vw; height:100vh; }
+    #overlay {
+      position:fixed; left:0; right:0; top:0; bottom:0; pointer-events:none;
+      font-family: Arial, sans-serif; color:white;
+    }
+    #ui {
+      pointer-events:auto;
+      position:fixed; left:20px; top:20px; width:320px;
+      display:flex; flex-direction:column; gap:8px;
+      background:rgba(0,0,0,0.25); padding:10px; border-radius:6px;
+    }
+    #ui div { font-weight:600; }
+    #crosshair {
+      position:fixed; left:50%; top:50%; transform:translate(-50%,-50%);
+      font-size:28px; opacity:0.8; pointer-events:none;
+    }
+    #message {
+      position:fixed; left:50%; bottom:20%; transform:translateX(-50%);
+      background:rgba(0,0,0,0.6); padding:8px 12px; border-radius:6px;
+      display:none; pointer-events:none;
+    }
+    #startBtn {
+      pointer-events:auto;
+      position:fixed; left:50%; top:50%; transform:translate(-50%,-50%);
+      padding:14px 20px; font-size:16px; border-radius:8px; border:none;
+      cursor:pointer; background:#2b8cff; color:white;
+    }
+    .hidden { display:none; }
+  </style>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.161.0/examples/js/controls/PointerLockControls.js"></script>
+</head>
+<body>
+  <div id="overlay">
+    <div id="ui">
+      <div id="health">Health: <span id="healthValue">100</span></div>
+      <div id="ammo">Ammo: <span id="ammoValue">30</span></div>
+      <div id="objective">Objective: <span id="objectiveText">Eliminate 10 zombies</span></div>
+    </div>
+    <div id="crosshair">+</div>
+    <div id="message"></div>
+    <button id="startBtn">Click to Play</button>
+  </div>
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+  // Single-file FPS Zombie Shooter (combined HTML/CSS/JS)
+  // Minimal starter: three.js rendering, pointer lock controls, simple zombies, bullets, mission, boss.
+
+  // === Globals ===
+  let scene, camera, renderer, controls;
+  let clock = new THREE.Clock();
+  let player = {
+    health: 100,
+    maxHealth: 100,
+    ammo: 30,
+    maxAmmo: 30,
+    speed: 6,
+    position: new THREE.Vector3()
+  };
+  let zombies = [];
+  let bullets = [];
+  let bosses = [];
+  let mission = {
+    targetKills: 10,
+    kills: 0,
+    active: true,
+    description: 'Eliminate 10 zombies'
+  };
+  let uiElements = {};
+  let isPlaying = false;
+  const BULLET_SPEED = 120;
+  const ZOMBIE_SPEED = 1.2;
+
+  // === UI Cache and Init ===
+  function cacheUI() {
+    uiElements.healthValue = document.getElementById('healthValue');
+    uiElements.ammoValue = document.getElementById('ammoValue');
+    uiElements.objectiveText = document.getElementById('objectiveText');
+    uiElements.startBtn = document.getElementById('startBtn');
+    uiElements.message = document.getElementById('message');
+    uiElements.startBtn.addEventListener('click', startGame);
+    updateUI();
+  }
+
+  // === Start ===
+  function startGame() {
+    document.getElementById('startBtn').classList.add('hidden');
+    initThree();
+    spawnInitialScene();
+    isPlaying = true;
+    controls.lock();
+    animate();
+  }
+
+  // === Three.js Init ===
+  function initThree() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x555555);
+
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 1.6, 0);
+
+    renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gameCanvas'), antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth/window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x333333, 0.8);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xfff0c0, 0.6);
+    dir.position.set(5,10,7);
+    scene.add(dir);
+
+    controls = new THREE.PointerLockControls(camera, document.body);
+    scene.add(controls.getObject());
+
+    setupMovement();
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(200,200),
+      new THREE.MeshStandardMaterial({ color:0x444444 })
+    );
+    ground.rotation.x = -Math.PI/2;
+    scene.add(ground);
+
+    player.position.copy(camera.position);
+
+    window.addEventListener('mousedown', (e) => {
+      if (!isPlaying) return;
+      if (e.button === 0) shoot();
+    });
+
+    scene.fog = new THREE.FogExp2(0x222222, 0.01);
+
+    // Simple environment geometry for visual cues
+    const gridMat = new THREE.LineBasicMaterial({ color: 0x222222 });
+    const gridGeo = new THREE.BufferGeometry();
+    const lines = [];
+    const size = 100;
+    for (let i = -size; i <= size; i += 2) {
+      lines.push(-size, 0.01, i, size, 0.01, i);
+      lines.push(i, 0.01, -size, i, 0.01, size);
+    }
+    gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+    scene.add(new THREE.LineSegments(gridGeo, gridMat));
+  }
+
+  // === Movement Input ===
+  const keys = {};
+  function setupMovement() {
+    document.addEventListener('keydown', (e) => { keys[e.code] = true; });
+    document.addEventListener('keyup', (e) => { keys[e.code] = false; });
+  }
+
+  // === Shooting ===
+  function shoot() {
+    if (player.ammo <= 0) { showMessage('Out of ammo!'); return; }
+    player.ammo--;
+    updateUI();
+
+    const bulletGeo = new THREE.SphereGeometry(0.04, 6, 6);
+    const bulletMat = new THREE.MeshBasicMaterial({ color: 0xffffaa });
+    const bullet = new THREE.Mesh(bulletGeo, bulletMat);
+    bullet.position.copy(camera.position);
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    bullet.userData = {
+      velocity: dir.clone().multiplyScalar(BULLET_SPEED),
+      life: 2
+    };
+    scene.add(bullet);
+    bullets.push(bullet);
+  }
+
+  // === Enemy factories ===
+  function makeZombie(pos) {
+    const geo = new THREE.BoxGeometry(0.8,1.6,0.6);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x5b8b5b });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.position.y = 0.8;
+    mesh.userData = { health:30, speed: ZOMBIE_SPEED, state:'idle', lastAttackTime:0 };
+    scene.add(mesh);
+    zombies.push(mesh);
+    return mesh;
+  }
+
+  function makeBoss(pos) {
+    const geo = new THREE.CylinderGeometry(1.2,1.8,3,8);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x8b2b2b });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.position.y = 1.5;
+    mesh.userData = { health:500, speed:0.8, state:'patrol', lastAttackTime:0 };
+    scene.add(mesh);
+    bosses.push(mesh);
+    return mesh;
+  }
+
+  // === Spawn initial scene ===
+  function spawnInitialScene() {
+    for (let i=0;i<6;i++) {
+      const angle = Math.random()*Math.PI*2;
+      const r = 8 + Math.random()*12;
+      makeZombie(new THREE.Vector3(Math.cos(angle)*r,0,Math.sin(angle)*r));
+    }
+    for (let i=0;i<6;i++) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(2,1.5,2), new THREE.MeshStandardMaterial({color:0x333333}));
+      b.position.set((Math.random()-0.5)*20,0.75,(Math.random()-0.5)*20);
+      scene.add(b);
+    }
+  }
+
+  // === Mission system ===
+  function checkMissionProgress() {
+    if (!mission.active) return;
+    if (mission.kills >= mission.targetKills) {
+      mission.active = false;
+      uiElements.objectiveText.textContent = 'Return to safe zone';
+      showMessage('Mission Complete! Boss arriving...');
+      setTimeout(() => {
+        spawnBoss();
+        mission.description = 'Defeat the Boss';
+        uiElements.objectiveText.textContent = 'Defeat the Boss';
+      }, 1500);
+    }
+  }
+
+  function spawnBoss() {
+    makeBoss(new THREE.Vector3(0,0,-20));
+    showMessage('Boss spawned!');
+  }
+
+  // === UI updates ===
+  function updateUI() {
+    uiElements.healthValue.textContent = Math.max(0, Math.floor(player.health));
+    uiElements.ammoValue.textContent = player.ammo + ' / ' + player.maxAmmo;
+    uiElements.objectiveText.textContent = mission.description || uiElements.objectiveText.textContent;
+  }
+
+  let msgTimeout = null;
+  function showMessage(text, duration=2000) {
+    const el = uiElements.message;
+    el.textContent = text;
+    el.style.display = 'block';
+    if (msgTimeout) clearTimeout(msgTimeout);
+    msgTimeout = setTimeout(()=>{ el.style.display='none'; }, duration);
+  }
+
+  // === Main loop ===
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.1, clock.getDelta());
+
+    if (controls.isLocked === true) {
+      const moveForward = keys['KeyW'] || false;
+      const moveBackward = keys['KeyS'] || false;
+      const moveLeft = keys['KeyA'] || false;
+      const moveRight = keys['KeyD'] || false;
+
+      const velocity = new THREE.Vector3();
+      if (moveForward) velocity.z -= 1;
+      if (moveBackward) velocity.z += 1;
+      if (moveLeft) velocity.x -= 1;
+      if (moveRight) velocity.x += 1;
+
+      velocity.normalize().multiplyScalar(player.speed * dt);
+      controls.moveRight(velocity.x);
+      controls.moveForward(velocity.z);
+
+      player.position.copy(controls.getObject().position);
+    }
+
+    // Bullets
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.position.addScaledVector(b.userData.velocity, dt);
+      b.userData.life -= dt;
+      if (b.userData.life <= 0) {
+        scene.remove(b);
+        bullets.splice(i,1);
+        continue;
+      }
+
+      for (let j = zombies.length -1; j >= 0; j--) {
+        const z = zombies[j];
+        if (z.userData.state === 'dead') continue;
+        const dist = z.position.distanceTo(b.position);
+        if (dist < 1.0) {
+          z.userData.health -= 20;
+          scene.remove(b);
+          bullets.splice(i,1);
+          if (z.userData.health <= 0) {
+            z.userData.state = 'dead';
+            scene.remove(z);
+            zombies.splice(j,1);
+            mission.kills++;
+            checkMissionProgress();
+          }
+          break;
+        }
+      }
+
+      for (let k = bosses.length -1; k >= 0; k--) {
+        const boss = bosses[k];
+        const dist = boss.position.distanceTo(b.position);
+        if (dist < 2.5) {
+          boss.userData.health -= 10;
+          scene.remove(b);
+          bullets.splice(i,1);
+          if (boss.userData.health <= 0) {
+            scene.remove(boss);
+            bosses.splice(k,1);
+            showMessage('Boss defeated! Mission complete.');
+            mission.description = 'All objectives finished';
+            uiElements.objectiveText.textContent = mission.description;
+          }
+          break;
+        }
+      }
+    }
+
+    // Zombies AI
+    for (let i = zombies.length -1; i >= 0; i--) {
+      const z = zombies[i];
+      if (z.userData.state === 'dead') continue;
+      const toPlayer = new THREE.Vector3().subVectors(player.position, z.position);
+      const dist = toPlayer.length();
+
+      if (dist < 1.6) {
+        const now = performance.now();
+        if (now - z.userData.lastAttackTime > 800) {
+          z.userData.lastAttackTime = now;
+          player.health -= 6;
+          if (player.health <= 0) { player.health = 0; gameOver(); }
+          updateUI();
+        }
+        z.userData.state = 'attack';
+      } else if (dist < 20) {
+        z.userData.state = 'chase';
+        toPlayer.normalize();
+        z.position.addScaledVector(toPlayer, z.userData.speed * dt);
+        z.lookAt(player.position.x, z.position.y, player.position.z);
+      } else {
+        z.userData.state = 'idle';
+        z.position.y = 0.8 + Math.sin(Date.now() * 0.001 + i) * 0.02;
+      }
+    }
+
+    // Boss AI
+    bosses.forEach(boss => {
+      const toPlayer = new THREE.Vector3().subVectors(player.position, boss.position);
+      const dist = toPlayer.length();
+      if (dist < 5) {
+        const now = performance.now();
+        if (now - boss.userData.lastAttackTime > 1200) {
+          boss.userData.lastAttackTime = now;
+          player.health -= 18;
+          if (player.health <= 0) { player.health = 0; gameOver(); }
+          updateUI();
+          showMessage('Boss hits you!');
+        }
+      } else {
+        toPlayer.normalize();
+        boss.position.addScaledVector(toPlayer, boss.userData.speed * dt);
+        boss.lookAt(player.position.x, boss.position.y, player.position.z);
+      }
+    });
+
+    renderer.render(scene, camera);
+  }
+
+  // === Game Over ===
+  function gameOver() {
+    showMessage('You died. Reload the page to try again.', 5000);
+    controls.unlock();
+    isPlaying = false;
+  }
+
+  // === Quick actions: reload/heal ===
+  window.addEventListener('keydown', (e) => {
+    if (!isPlaying) return;
+    if (e.code === 'KeyR') {
+      player.ammo = player.maxAmmo;
+      updateUI();
+      showMessage('Reloaded');
+    }
+    if (e.code === 'KeyE') {
+      if (player.health < player.maxHealth) {
+        player.health = Math.min(player.maxHealth, player.health + 20);
+        updateUI();
+        showMessage('Healed +20');
+      }
+    }
+  });
+
+  // === Spawn waves until boss ===
+  setInterval(() => {
+    if (!isPlaying) return;
+    if (!mission.active && bosses.length === 0 && mission.kills >= mission.targetKills) return;
+    if (mission.active) {
+      const count = 2 + Math.floor(Math.random()*3);
+      for (let i=0;i<count;i++) {
+        const angle = Math.random()*Math.PI*2;
+        const r = 8 + Math.random()*12;
+        makeZombie(new THREE.Vector3(Math.cos(angle)*r,0,Math.sin(angle)*r));
+      }
+    }
+  }, 20000);
+
+  // Initialize UI and hints
+  cacheUI();
+  uiElements.objectiveText.textContent = mission.description;
+
+  // Helpful on-screen hints (shown before pointer lock)
+  showMessage('WASD to move, mouse to look, LMB to shoot, R reload, E interact', 4000);
+  </script>
+</body>
+</html>
